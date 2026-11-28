@@ -1,0 +1,88 @@
+name: Nix Updater
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nix-updater-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Check for a new Tarn release
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=Quavon-dev/tarn-browser
+          package=nix/package.nix
+          version_pattern='^[0-9]+\.[0-9]+\.[0-9]+$'
+          metadata=$(gh api "repos/$repo/releases/latest")
+          tag=$(jq -er 'select(.draft == false and .prerelease == false).tag_name' <<< "$metadata")
+          version=${tag#v}
+          current=$(nix eval --raw --no-update-lock-file .#tarn.version)
+          if [[ $tag != v* || ! $version =~ $version_pattern || ! $current =~ $version_pattern ]]; then
+            echo "::error::Unexpected release tag ($tag) or pinned version ($current)"
+            exit 1
+          fi
+
+          echo "Latest release: $tag; pinned release: v$current"
+          if [[ $version == "$current" ]] || ! printf '%s\n' "$current" "$version" | LC_ALL=C sort -CV; then
+            exit 0
+          fi
+
+          asset="tarn_${version}_debian13_amd64.deb"
+          digest=$(jq -er --arg asset "$asset" \
+            '[.assets[] | select(.name == $asset)] | select(length == 1) | .[0].digest' <<< "$metadata") || {
+            echo "::error::Release $tag does not provide a digest for $asset"
+            exit 1
+          }
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid SHA-256 digest for $asset"
+            exit 1
+          fi
+          hash=$(nix store prefetch-file --json "https://github.com/$repo/releases/download/$tag/$asset" | jq -er '.hash')
+          if [[ "sha256:$(nix hash convert --hash-algo sha256 --to base16 "$hash")" != "$digest" ]]; then
+            echo "::error::Downloaded $asset does not match the upstream SHA-256 digest"
+            exit 1
+          fi
+
+          sed -i \
+            -e "s|^  version = \".*\";$|  version = \"$version\";|" \
+            -e "s|^    hash = \"sha256-[^\"]*\";$|    hash = \"$hash\";|" \
+            "$package"
+          test "$(nix eval --raw --no-update-lock-file .#tarn.version)" = "$version"
+          test "$(nix eval --raw --no-update-lock-file .#tarn.src.outputHash)" = "$hash"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Build both variants
+        if: steps.release.outputs.tag != ''
+        run: nix build --no-link --print-build-logs --no-update-lock-file .#tarn .#tarn-nvidia
+
+      - name: Commit and push
+        if: steps.release.outputs.tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- nix/package.nix
+          git commit -m "tarn: update to $RELEASE_TAG"
+          git push
