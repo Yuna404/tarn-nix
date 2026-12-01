@@ -23,11 +23,11 @@
 
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "tarn";
-  version = "0.1.8";
+  version = "0.1.9";
 
   src = fetchurl {
     url = "https://github.com/Quavon-dev/tarn-browser/releases/download/v${finalAttrs.version}/tarn_${finalAttrs.version}_debian13_amd64.deb";
-    hash = "sha256-DN5rSJIsxD0cL2aVeX31OHqPymr9Jlv+anYucYCZ8IM=";
+    hash = "sha256-LqHpY+tR1lwednD8/OccUm+Pvg20DoC9cBgMegSQFsg=";
   };
 
   nativeBuildInputs = [
